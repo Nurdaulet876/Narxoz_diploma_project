@@ -11,3 +11,4 @@ python-multipart==0.0.32
 scikit-learn==1.9.1
 joblib==1.6.0
 numpy
+reportlab==5.0.1
