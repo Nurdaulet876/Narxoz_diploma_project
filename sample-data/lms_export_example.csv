@@ -1,0 +1,7 @@
+email,name,week,clicks,active_days,forum_clicks,quiz_clicks,submitted,late,missed,score
+student@edu.kz,Нурлан Ахметов,11,6,1,0,1,0,0,0,
+s004@student.edu.kz,Ерлан Жумабаев,11,58,4,5,12,0,0,0,
+new.student@student.edu.kz,Новый Студент,9,22,2,0,3,0,0,0,
+new.student@student.edu.kz,Новый Студент,10,15,1,0,2,0,0,1,
+new.student@student.edu.kz,Новый Студент,11,9,1,0,1,0,0,0,
+bad-email,Ошибка Примерова,11,40,9,2,4,1,0,0,105
