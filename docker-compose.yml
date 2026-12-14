@@ -1,0 +1,44 @@
+# Локальный запуск всего проекта: docker compose up --build
+# Сайт: http://localhost:8080   API + Swagger: http://localhost:8000/docs
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-edupredict}
+      POSTGRES_USER: ${POSTGRES_USER:-edupredict}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-edupredict}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5400:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-edupredict} -d ${POSTGRES_DB:-edupredict}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-edupredict}:${POSTGRES_PASSWORD:-edupredict}@db:5432/${POSTGRES_DB:-edupredict}
+      JWT_SECRET: ${JWT_SECRET:-change-me-to-a-long-random-string-please-0123456789}
+      CORS_ORIGINS: http://localhost:8080,http://localhost:5173
+      MODEL_DIR: /app/model_artifacts
+    volumes:
+      # сюда кладутся model.joblib и model_meta.json после обучения
+      - ./backend/model_artifacts:/app/model_artifacts
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:
