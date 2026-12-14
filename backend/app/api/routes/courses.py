@@ -9,7 +9,7 @@ from app.models import User
 from app.schemas.common import Page
 from app.schemas.schemas import CourseDetailOut, CourseIn, CourseOut, EnrollIn, ImportResultOut, RecalcOut, StudentRow
 from app.services import course_service as cs
-from app.services import import_service
+from app.services import import_service, pdf_service
 from app.services.common import get_course_for
 
 router = APIRouter(prefix="/courses", tags=["Courses"])
@@ -84,3 +84,11 @@ def export(course_id: int, user: User = Depends(staff), db: Session = Depends(ge
     c = get_course_for(db, user, course_id)
     return Response(cs.export_csv(db, c), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{c.code}_predictions.csv"'})
+
+
+@router.get("/{course_id}/export.pdf", summary="Экспорт прогнозов курса в PDF",
+            responses={200: {"content": {"application/pdf": {}}, "description": "PDF-отчёт"}})
+def export_pdf(course_id: int, user: User = Depends(staff), db: Session = Depends(get_db)):
+    c = get_course_for(db, user, course_id)
+    return Response(pdf_service.export_pdf(db, c), media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{c.code}_predictions.pdf"'})

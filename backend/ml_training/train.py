@@ -27,66 +27,103 @@ from pathlib import Path
 
 import joblib
 import numpy as np
+import pandas as pd
 
-from app.ml.features import FEATURE_NAMES, compute_features, to_vector  # noqa: F401  (понадобится в build_dataset)
+from app.ml.features import FEATURE_NAMES, compute_features, to_vector
 
 # Метка: 1 = в зоне риска (Fail или Withdrawn), 0 = сдаст (Pass или Distinction)
 RISK_RESULTS = {"Fail", "Withdrawn"}
+KEY = ["code_module", "code_presentation", "id_student"]
+MAX_WEEK = 15                         # сайт принимает недели 1–20, берём первые 15
+CUTOFFS = [3, 5, 7, 9, 11, 13, 15]   # недели, на которых модель учится прогнозировать
+COUNT_COLS = ["clicks", "active_days", "forum_clicks", "quiz_clicks", "submitted", "late", "missed"]
 
 
 # ----------------------------------------------------------------------------- TODO 1
 def load_oulad(data_dir: Path) -> dict:
-    """Прочитать таблицы OULAD. Нужны: studentVle, vle, studentAssessment, assessments,
-    studentInfo, studentRegistration.
+    """Читает 6 таблиц OULAD. Пропуски в OULAD записаны как '?'."""
+    def read(name, **kw):
+        return pd.read_csv(data_dir / f"{name}.csv", na_values=["?", ""], **kw)
 
-    Совет: studentVle.csv весит ~430 МБ — читайте с dtype (int32/int16), иначе pandas
-    займёт несколько ГБ памяти.
-    """
-    raise NotImplementedError("TODO: прочитайте CSV из data_dir (pandas.read_csv)")
+    return {
+        "studentVle": read("studentVle", dtype={"code_module": "category", "code_presentation": "category",
+                                                "id_student": "int32", "id_site": "int32",
+                                                "date": "int16", "sum_click": "int32"}),
+        "vle": read("vle", usecols=["id_site", "activity_type"]),
+        "assessments": read("assessments"),
+        "studentAssessment": read("studentAssessment"),
+        "studentInfo": read("studentInfo", usecols=KEY + ["final_result"]),
+        "studentRegistration": read("studentRegistration", usecols=KEY + ["date_unregistration"]),
+    }
 
 
 # ----------------------------------------------------------------------------- TODO 2
-def build_weekly_records(tables: dict):
-    """Свернуть дневные данные в недельные записи на каждого (code_module, code_presentation, id_student).
+def build_weekly_records(t: dict) -> pd.DataFrame:
+    """Одна строка = одна неделя одного студента на одном курсе, недели 1..MAX_WEEK без пропусков."""
+    # 1) клики по неделям
+    sv = t["studentVle"]
+    sv = sv[(sv["date"] >= 0) & (sv["date"] < MAX_WEEK * 7)]
+    sv = sv.merge(t["vle"].drop_duplicates("id_site"), on="id_site", how="left")
+    sv["week"] = sv["date"] // 7 + 1
+    sv["forum"] = sv["sum_click"].where(sv["activity_type"] == "forumng", 0)
+    sv["quiz"] = sv["sum_click"].where(sv["activity_type"].isin(["quiz", "externalquiz"]), 0)
+    clicks = sv.groupby(KEY + ["week"], observed=True).agg(
+        clicks=("sum_click", "sum"), active_days=("date", "nunique"),
+        forum_clicks=("forum", "sum"), quiz_clicks=("quiz", "sum")).reset_index()
+    clicks[["code_module", "code_presentation"]] = clicks[["code_module", "code_presentation"]].astype(str)
 
-    Каждая запись должна иметь те же поля, что и CSV-импорт сайта:
-        week, clicks, active_days, forum_clicks, quiz_clicks, submitted, late, missed, score
-    где
-        week        = date // 7 + 1 (только date >= 0),
-        clicks      = сумма sum_click за неделю,
-        active_days = число разных дней с кликами,
-        forum_clicks / quiz_clicks = клики по activity_type 'forum' / 'quiz' (через vle.csv),
-        submitted / late / missed / score — из studentAssessment + assessments
-          (дедлайн задания попадает на неделю date // 7 + 1; late = сдано позже дедлайна;
-           missed = дедлайн прошёл, сдачи нет).
-    """
-    raise NotImplementedError("TODO: соберите недельные записи (pandas groupby)")
+    # 2) задания: каждому студенту — все задания его курса, дедлайн → неделя
+    a = t["assessments"]
+    a = a[a["assessment_type"].isin(["TMA", "CMA"]) & a["date"].notna() & (a["date"] < MAX_WEEK * 7)].copy()
+    a["week"] = a["date"].astype(int) // 7 + 1
+    students = t["studentInfo"][KEY]
+    due = students.merge(a[["code_module", "code_presentation", "id_assessment", "date", "week"]],
+                         on=["code_module", "code_presentation"])
+    sa = t["studentAssessment"]
+    sa = sa[sa["is_banked"] == 0][["id_assessment", "id_student", "date_submitted", "score"]]
+    due = due.merge(sa, on=["id_assessment", "id_student"], how="left")
+    due["submitted"] = due["date_submitted"].notna().astype(int)
+    due["late"] = (due["date_submitted"] > due["date"]).astype(int)
+    due["missed"] = 1 - due["submitted"]
+    tasks = due.groupby(KEY + ["week"]).agg(submitted=("submitted", "sum"), late=("late", "sum"),
+                                            missed=("missed", "sum"), score=("score", "mean")).reset_index()
+
+    # 3) полная сетка недель: неделя без кликов = строка с нулями
+    grid = students.merge(pd.DataFrame({"week": range(1, MAX_WEEK + 1)}), how="cross")
+    weekly = grid.merge(clicks, on=KEY + ["week"], how="left").merge(tasks, on=KEY + ["week"], how="left")
+    weekly[COUNT_COLS] = weekly[COUNT_COLS].fillna(0).astype(int)
+    return weekly  # score остаётся NaN, если оценки на неделе не было
 
 
 # ----------------------------------------------------------------------------- TODO 3
-def build_dataset(weekly, tables: dict, cutoff_week: int):
-    """Собрать X (признаки) и y (метки).
-
-    Для каждого студента на курсе:
-        feats = compute_features(его_недельные_записи, upto_week=cutoff_week)
-        X.append(to_vector(feats));  y.append(1 if final_result in RISK_RESULTS else 0)
-
-    Важно: используйте upto_week — модель не должна «видеть» недели после cutoff,
-    иначе точность будет завышена и на сайте прогноз окажется хуже.
-    Совет: можно собрать примеры для нескольких cutoff (например, 3..12) — тогда модель
-    научится прогнозировать на любой неделе курса (признак weeks_observed это учитывает).
-    Также верните groups (id студента), чтобы один студент не попал и в train, и в test.
-    """
-    raise NotImplementedError("TODO: посчитайте признаки через compute_features")
+def build_dataset(weekly: pd.DataFrame, t: dict, cutoffs=CUTOFFS):
+    """X — признаки на неделе cutoff, y — метка, groups — id студента, weeks — неделя cutoff."""
+    info = t["studentInfo"]
+    label = {k: int(r in RISK_RESULTS) for k, r in zip(map(tuple, info[KEY].values), info["final_result"])}
+    reg = t["studentRegistration"]
+    unreg = dict(zip(map(tuple, reg[KEY].values), reg["date_unregistration"]))
+    X, y, groups, weeks = [], [], [], []
+    for key, g in weekly.groupby(KEY, sort=False):
+        records = g[["week", *COUNT_COLS, "score"]].to_dict("records")
+        for r in records:
+            r["score"] = None if pd.isna(r["score"]) else float(r["score"])
+        left = unreg.get(key)
+        for c in cutoffs:
+            if left is not None and pd.notna(left) and left < c * 7:
+                continue  # к этой неделе студент уже отчислился — прогнозировать нечего
+            X.append(to_vector(compute_features(records, upto_week=c)))
+            y.append(label[key])
+            groups.append(key[2])
+            weeks.append(c)
+    return np.array(X), np.array(y), np.array(groups), np.array(weeks)
 
 
 # ----------------------------------------------------------------------------- TODO 4
 def make_model():
-    """Вернуть необученный классификатор scikit-learn с методом predict_proba.
-    Например: RandomForestClassifier, GradientBoostingClassifier или
-    Pipeline([StandardScaler(), LogisticRegression()]). Можно обернуть в CalibratedClassifierCV.
-    """
-    raise NotImplementedError("TODO: выберите алгоритм")
+    from sklearn.ensemble import RandomForestClassifier
+
+    return RandomForestClassifier(n_estimators=300, min_samples_leaf=5, class_weight="balanced",
+                                  n_jobs=-1, random_state=42)
 
 
 # ----------------------------------------------------------------------------- готово
@@ -143,6 +180,8 @@ def save_artifacts(model, X_train, metrics: dict, algorithm: str, out_dir: Path,
 
 # ----------------------------------------------------------------------------- TODO 5
 def main() -> None:
+    from sklearn.model_selection import GroupShuffleSplit
+
     parser = argparse.ArgumentParser(description="Обучение модели EduPredict на OULAD")
     parser.add_argument("--data", type=Path, required=True, help="папка с CSV OULAD")
     parser.add_argument("--out", type=Path, default=Path("model_artifacts"))
@@ -150,12 +189,15 @@ def main() -> None:
 
     tables = load_oulad(args.data)
     weekly = build_weekly_records(tables)
-    # TODO: X, y, groups, weeks = build_dataset(weekly, tables, cutoff_week=...)
-    # TODO: разбейте на train/test (GroupShuffleSplit по студентам, стратификация по y)
-    # TODO: model = make_model(); model.fit(X_train, y_train)
-    # TODO: metrics = evaluate(model, X_test, y_test, weeks_test)
-    # TODO: save_artifacts(model, X_train, metrics, algorithm="RandomForest", out_dir=args.out)
-    raise NotImplementedError("TODO: соберите пайплайн обучения")
+    X, y, groups, weeks = build_dataset(weekly, tables)
+    print(f"Примеров: {len(y)}, доля риска: {y.mean():.1%}, студентов: {len(set(groups))}")
+
+    train_idx, test_idx = next(GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=42).split(X, y, groups))
+    model = make_model().fit(X[train_idx], y[train_idx])
+    metrics = evaluate(model, X[test_idx], y[test_idx], weeks[test_idx])
+    print(json.dumps(metrics, ensure_ascii=False, indent=2))
+    save_artifacts(model, X[train_idx], metrics, algorithm="RandomForest", out_dir=args.out,
+                   n_train=len(train_idx))
 
 
 if __name__ == "__main__":

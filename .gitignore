@@ -4,24 +4,20 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
-
+backend/.env
 # Node
 node_modules/
 frontend/dist/
 frontend/test-results/
 frontend/playwright-report/
-
 # Окружение и секреты
 .env
-backend/.env
-
 # Данные и артефакты модели (большие/генерируемые)
 oulad/
 *.csv.zip
 backend/model_artifacts/*
 !backend/model_artifacts/.gitkeep
 *.db
-
 # IDE
 .idea/
 .vscode/
