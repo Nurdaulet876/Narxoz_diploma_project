@@ -22,3 +22,4 @@ backend/model_artifacts/*
 .idea/
 .vscode/
 .DS_Store
+*.tsbuildinfo
